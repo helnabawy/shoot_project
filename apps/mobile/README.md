@@ -29,6 +29,15 @@ flutter run              # pick a simulator, emulator or device
 The app calls the web app's API. Start the web app from the repo root (`pnpm dev`), then point the
 mobile app at it:
 
+The settings for each target are in `env/` (see the root README's "Mobile app" table):
+
+```bash
+flutter run --dart-define-from-file=env/development.env   # iOS simulator
+flutter run --dart-define-from-file=env/android.env       # Android emulator
+```
+
+Or pass a single value:
+
 ```bash
 # iOS simulator: localhost is the Mac (the default, no flag needed)
 flutter run --dart-define=API_BASE_URL=http://localhost:3000

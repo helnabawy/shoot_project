@@ -5,11 +5,20 @@
 **/test-results
 .lighthouseci
 .git
-.env
-.env.*
-!.env.example
+# Every env file, in any folder (apps/web/.env holds real secrets): values arrive at runtime only.
+# No ! exceptions here: one with ** makes Docker walk every excluded folder (.claude is gigabytes).
+**/.env
+**/.env.*
 **/*.log
 .impeccable
 specs
 # Flutter app: not part of the web image
 apps/mobile
+# Claude worktrees and local state: never part of an image
+.claude
+.vscode
+# Local uploads and the console OTP outbox
+apps/web/media
+apps/web/identity-documents
+apps/web/.otp-outbox
+apps/web/tsconfig.tsbuildinfo

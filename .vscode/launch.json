@@ -61,6 +61,31 @@
         "uriFormat": "%s",
         "action": "openExternally"
       }
+    },
+    // Flutter app (apps/mobile): build-time values from apps/mobile/env/*.env.
+    {
+      "name": "App: iOS simulator (local)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/apps/mobile",
+      "program": "lib/main.dart",
+      "args": ["--dart-define-from-file=env/development.env"]
+    },
+    {
+      "name": "App: Android emulator (local)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/apps/mobile",
+      "program": "lib/main.dart",
+      "args": ["--dart-define-from-file=env/android.env"]
+    },
+    {
+      "name": "App: production API",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/apps/mobile",
+      "program": "lib/main.dart",
+      "args": ["--dart-define-from-file=env/production.env"]
     }
   ],
   "compounds": [

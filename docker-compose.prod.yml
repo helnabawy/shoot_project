@@ -1,13 +1,34 @@
-# Production-like stack: PostgreSQL, a one-off migration, then two web instances.
-#   docker compose -f docker-compose.prod.yml --env-file apps/web/.env up --build
-# Put a load balancer or reverse proxy (TLS) in front of web; it is stateless.
+# The whole stack in Docker: PostgreSQL, a one-off migration, the web app (website, /admin, /api and
+# the mobile API) and a scheduler that calls the cron routes. Every setting comes from .env.docker.
+#
+#   cp .env.docker.example .env.docker        # then fill in the secrets (see the file)
+#   docker compose -f docker-compose.prod.yml --env-file .env.docker up --build -d
+#   docker compose -f docker-compose.prod.yml --env-file .env.docker --profile tools run --rm seed
+#
+# The site is on http://localhost:3000 (and :3001 for the second instance). Put a load balancer or
+# reverse proxy (TLS) in front of web on a server; it is stateless apart from local uploads.
+# --env-file is required: it fills the ${…} values below (database, build-time site URL, cron secret).
+name: shoot
+
+x-app-env: &app-env
+  env_file: [.env.docker]
+  environment:
+    # The bundled PostgreSQL unless DATABASE_URI is set in .env.docker (e.g. a managed database).
+    DATABASE_URI: ${DATABASE_URI:-postgres://${POSTGRES_USER:-shoot}:${POSTGRES_PASSWORD:?run with --env-file .env.docker}@postgres:5432/${POSTGRES_DB:-shoot}}
+
+x-build: &build
+  context: .
+  dockerfile: apps/web/Dockerfile
+  # NEXT_PUBLIC_* values are compiled into the browser bundle, so the site URL is fixed per image.
+  args: { NEXT_PUBLIC_SITE_URL: '${NEXT_PUBLIC_SITE_URL:-http://localhost:3000}' }
+
 services:
   postgres:
     image: postgres:17
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-shoot}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shoot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run with --env-file .env.docker}
       POSTGRES_DB: ${POSTGRES_DB:-shoot}
     volumes:
       - pgdata-prod:/var/lib/postgresql/data
@@ -17,33 +38,64 @@ services:
       timeout: 3s
       retries: 20
 
+  # Applies the committed migrations, then exits; web starts only after it succeeds.
   migrate:
-    build: { context: ., dockerfile: apps/web/Dockerfile, target: migrate }
-    environment: &app-env
-      DATABASE_URI: postgres://${POSTGRES_USER:-shoot}:${POSTGRES_PASSWORD:-shoot}@postgres:5432/${POSTGRES_DB:-shoot}
-      PAYLOAD_SECRET: ${PAYLOAD_SECRET:?set PAYLOAD_SECRET}
-      PREVIEW_SECRET: ${PREVIEW_SECRET:?set PREVIEW_SECRET}
-      CRON_SECRET: ${CRON_SECRET:?set CRON_SECRET}
-      OTP_HMAC_SECRET: ${OTP_HMAC_SECRET:?set OTP_HMAC_SECRET}
-      OTP_PROVIDER: ${OTP_PROVIDER:-}
-      NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-http://localhost:3000}
+    <<: *app-env
+    build: { <<: *build, target: migrate }
     depends_on:
       postgres: { condition: service_healthy }
     restart: 'no'
 
   web:
-    build:
-      context: .
-      dockerfile: apps/web/Dockerfile
-      target: runner
-      args: { NEXT_PUBLIC_SITE_URL: '${NEXT_PUBLIC_SITE_URL:-http://localhost:3000}' }
-    environment: *app-env
-    deploy: { replicas: 2 }
+    <<: *app-env
+    build: { <<: *build, target: runner }
+    deploy: { replicas: '${WEB_REPLICAS:-2}' }
     ports:
-      - '3000-3001:3000'
+      - '${WEB_PORTS:-3000-3001}:3000'
+    volumes:
+      # Local uploads, used only when S3 is not set (S3_* in .env.docker); shared by every instance.
+      - media:/app/apps/web/media
+      - identity-documents:/app/apps/web/identity-documents
     depends_on:
       migrate: { condition: service_completed_successfully }
     restart: unless-stopped
 
+  # Calls /api/cron/cleanup and /api/cron/bookings every 15 minutes (on Vercel, vercel.json does this).
+  cron:
+    image: alpine:3.22
+    environment:
+      CRON_SECRET: ${CRON_SECRET:?set CRON_SECRET in .env.docker}
+    command:
+      - sh
+      - -c
+      - |
+        sleep 60
+        while true; do
+          for job in cleanup bookings; do
+            wget -q -O /dev/null --header "Authorization: Bearer $$CRON_SECRET" "http://web:3000/api/cron/$$job" \
+              && echo "$$(date -u +%FT%TZ) $$job ok" || echo "$$(date -u +%FT%TZ) $$job failed"
+          done
+          sleep 900
+        done
+    depends_on:
+      web: { condition: service_healthy }
+    restart: unless-stopped
+
+  # One-off: default bilingual content and the first admin (SEED_ADMIN_* in .env.docker).
+  # It rewrites Site settings, so run it once on a new database only.
+  seed:
+    <<: *app-env
+    build: { <<: *build, target: migrate }
+    # Runs as root in the build image: hand the uploads back to the web user (uid 1001) afterwards.
+    command: ['sh', '-c', 'pnpm seed && chown -R 1001:1001 /repo/apps/web/media']
+    volumes:
+      - media:/repo/apps/web/media
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    profiles: [tools]
+    restart: 'no'
+
 volumes:
   pgdata-prod:
+  media:
+  identity-documents:
